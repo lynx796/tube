@@ -1,0 +1,9 @@
+node_modules
+data
+config/config.yml
+.env
+.git
+playground
+test
+deploy
+*.md

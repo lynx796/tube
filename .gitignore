@@ -1,0 +1,10 @@
+node_modules/
+data/
+config/config.yml
+.env
+*.tmp
+.DS_Store
+playground/.venv/
+playground/.ipynb_checkpoints/
+playground/*.db
+playground/tube-export.json

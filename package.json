@@ -1,0 +1,20 @@
+{
+  "name": "tube",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal single-page video library for YouTube and video.ethz.ch",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --max-old-space-size=192 server/index.js",
+    "dev": "TUBE_CONFIG=./config/config.yml TUBE_DATA=./data node --watch server/index.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5",
+    "yaml": "^2.6.0"
+  }
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>tube</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="tube home"><span class="brand-mark">▶</span><span class="brand-name">tube</span></a>
+      <nav class="topnav" id="topnav" aria-label="Sections"></nav>
+      <div class="topbar-actions">
+        <button class="btn ghost" id="taste-open" type="button" title="Your taste: likes, blocked channels, how ranking works">♥ Taste</button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="suggest" id="suggest" aria-labelledby="suggest-title" hidden>
+        <div class="suggest-head">
+          <h2 id="suggest-title">Pick something</h2>
+          <ol class="steps" aria-label="Progress">
+            <li data-step="1">Mood</li>
+            <li data-step="2">Length</li>
+            <li data-step="3">Choose</li>
+          </ol>
+        </div>
+        <div class="suggest-body" id="suggest-body" aria-live="polite"></div>
+      </section>
+
+      <div id="problems" class="problems" hidden></div>
+      <div id="categories"></div>
+    </main>
+
+    <!-- Player overlay -->
+    <div class="player-overlay" id="player" role="dialog" aria-modal="true" aria-labelledby="player-title" hidden>
+      <div class="player-shell">
+        <div class="player-main">
+          <div class="player-top">
+            <button class="btn ghost icon" id="player-close" type="button" aria-label="Close player (Esc)">✕</button>
+            <span class="player-context" id="player-context"></span>
+          </div>
+          <div class="stage" id="stage"></div>
+          <div class="player-info">
+            <h2 id="player-title"></h2>
+            <p class="meta" id="player-meta"></p>
+            <div class="controls-row" id="player-controls"></div>
+            <div class="feedback-row" id="player-feedback"></div>
+            <details class="moods-edit" id="player-moods"></details>
+            <p class="description" id="player-desc"></p>
+          </div>
+        </div>
+        <aside class="player-side" id="player-side" aria-label="Playlist"></aside>
+      </div>
+    </div>
+
+    <!-- Taste drawer -->
+    <div class="drawer-backdrop" id="taste" hidden>
+      <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="taste-title">
+        <div class="drawer-head">
+          <h2 id="taste-title">Your taste</h2>
+          <button class="btn ghost icon" id="taste-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="drawer-body" id="taste-body"></div>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,35 @@
+services:
+  tube:
+    build: .
+    image: tube:latest
+    container_name: tube
+    restart: unless-stopped
+    # Only reachable from the host itself: nginx proxies to it.
+    ports:
+      - "127.0.0.1:8090:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Set when an auth proxy in front of nginx sends the user name (multi-user progress/taste).
+      # TUBE_USER_HEADER: Remote-User
+      TZ: Europe/Zurich
+    volumes:
+      - ./config:/config            # config.yml lives here; edits are picked up automatically
+      - tube-data:/data             # SQLite database (progress, likes, model, cache)
+    # Hard memory ceiling. Typical use: ~80 MB idle, +~120 MB while yt-dlp runs.
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  tube-data:
