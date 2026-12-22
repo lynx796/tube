@@ -4,9 +4,8 @@ services:
     image: tube:latest
     container_name: tube
     restart: unless-stopped
-    # Only reachable from the host itself: nginx proxies to it.
-    ports:
-      - "127.0.0.1:8090:8080"
+    # No published ports: only nginx (on the same Docker network) reaches it, as http://tube:8080.
+    networks: [proxy]
     env_file:
       - path: .env
         required: false
@@ -33,3 +32,8 @@ services:
 
 volumes:
   tube-data:
+
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:-proxy}   # the reverse proxy's network, created once: docker network create proxy
+    external: true

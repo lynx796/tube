@@ -23,7 +23,9 @@ YouTube. The container is capped at 512 MB.
 
 ## Deploy on the VPS
 
-Requirements: Docker with the compose plugin, your existing nginx, WireGuard.
+Requirements: Docker with the compose plugin, and nginx running in Docker on an external network
+called `proxy` (set `PROXY_NETWORK` in `.env` if yours has another name). tube publishes no ports;
+nginx reaches it on that network as `http://tube:8080`.
 
 ```sh
 git clone git@github.com:<you>/tube.git && cd tube
@@ -31,12 +33,12 @@ cp config/config.example.yml config/config.yml   # then edit it (see below)
 cp .env.example .env                             # passwords for protected ETH courses, if any
 docker compose up -d --build
 docker compose logs -f                           # watch the first sources resolve
-curl -s http://127.0.0.1:8090/healthz            # {"ok":true}
+docker compose exec tube wget -qO- http://127.0.0.1:8080/healthz   # {"ok":true}
 ```
 
-Then add the nginx site from [`deploy/nginx-tube.conf`](deploy/nginx-tube.conf): it binds to the
-VPS's **WireGuard address only**, so the app doesn't exist on the public interface. Set your wg IP
-and hostname, then `nginx -t && systemctl reload nginx`.
+Then copy [`deploy/nginx-tube.conf`](deploy/nginx-tube.conf) into the proxy's `conf.d/`, set the
+hostname, and test and reload nginx inside its container (`nginx -t`, then `nginx -s reload`).
+The site is public as shipped; the file explains the one line that makes it WireGuard-only.
 
 The config is re-read a few seconds after you save `config/config.yml`, with no restart needed.
 Problems (bad URLs, unknown moods) are shown at the top of the page.
