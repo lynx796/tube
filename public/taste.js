@@ -94,16 +94,13 @@ function likesSection(likes) {
             l.error ? `⚠ ${l.error}` : null,
             l.kind === 'channel' && l.count ? `${l.count} recent videos` : null,
             l.moods?.length ? l.moods.join(', ') : null,
-            l.origin === 'config' ? 'from config.yml' : null,
           ].filter(Boolean).join(' · ')),
         ),
-        l.origin === 'user'
-          ? h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': `Remove ${l.title || l.url}`, onclick: async () => {
-              await api(`/api/likes/${l.id}`, { method: 'DELETE' });
-              render();
-              opts.onChange?.();
-            } }, '✕')
-          : null,
+        h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': `Remove ${l.title || l.url}`, onclick: async () => {
+          await api(`/api/likes/${l.id}`, { method: 'DELETE' });
+          render();
+          opts.onChange?.();
+        } }, '✕'),
       ))),
   );
 }
@@ -178,9 +175,13 @@ function dataSection(m) {
     h('div', { class: 'suggest-actions' },
       h('a', { class: 'btn small', href: '/api/export', download: 'tube-export.json' }, '⬇ Export data (for the playground notebook)'),
       h('button', { class: 'btn small', type: 'button', onclick: async () => {
-        const r = await api('/api/refresh', { method: 'POST', body: {} });
-        toast(`Refreshing ${r.refreshing} sources in the background`);
-      } }, '↻ Refresh all sources'),
+        try {
+          const r = await api('/api/refresh', { method: 'POST', body: {} });
+          toast(`Refreshing ${r.refreshing} sources in the background`);
+        } catch (e) {
+          toast(e.message);
+        }
+      } }, '↻ Refresh my sources'),
     ),
   );
 }

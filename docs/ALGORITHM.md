@@ -4,6 +4,10 @@ This is a small, fully transparent recommender. It does not use YouTube's recomm
 cloud model, or any opaque embedding. Everything it knows comes from sources you chose and from
 signals you gave it, and every number it uses is visible in **♥ Taste**.
 
+Everything below is **per session token**: each library has its own candidate pool, profile,
+channel beliefs, learned weights and exploration searches. Nothing one person does changes
+another person's suggestions. (Only the fetched video lists are shared, as a cache.)
+
 It combines four classic techniques, each solving one problem:
 
 | Problem | Technique | Where |
@@ -43,7 +47,7 @@ Only from sources you chose:
 | Origin | What | Why it's there |
 | --- | --- | --- |
 | `queue` | your unlisted "watch later" YouTube playlist | things you already decided you want; strongly boosted |
-| `box` | every box in your config (courses, playlists, channels) | your curated library |
+| `box` | every box in your library (courses, playlists, channels, hand-picked lists) | your curated library |
 | `liked` | the latest ~30 uploads of each channel in your likes list | your "subscriptions" |
 | `explore` | PeerTube (SepiaSearch) and YouTube searches built from *your* profile terms | controlled discovery |
 

@@ -24,10 +24,17 @@ function append(el, children) {
   }
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
+/**
+ * JSON API call. `keepalive` lets a request finish while the page is closing (saving progress).
+ * A 401 means the session token is gone: the app listens for "tube:signedout" and shows the gate.
+ */
+export async function api(path, { method = 'GET', body, keepalive = false } = {}) {
   const res = await fetch(path, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+    keepalive,
+    credentials: 'same-origin',
+    // Every state-changing call says JSON (even a body-less DELETE): the server's cross-site guard requires it.
+    headers: method !== 'GET' ? { 'content-type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   let data = null;
@@ -36,7 +43,8 @@ export async function api(path, { method = 'GET', body } = {}) {
   } catch {
     /* empty */
   }
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (res.status === 401 && data?.needToken) window.dispatchEvent(new CustomEvent('tube:signedout'));
+  if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -85,7 +93,7 @@ export function thumb(src, { badge, providers = [], progress, slot } = {}) {
 let toastTimer;
 export function toast(message, action) {
   const el = document.getElementById('toast');
-  el.replaceChildren(h('span', {}, message), action ? h('button', { type: 'button', onclick: () => (action.run(), (el.hidden = true)) }, action.label) : null);
+  el.replaceChildren(...[h('span', {}, message), action ? h('button', { type: 'button', onclick: () => (action.run(), (el.hidden = true)) }, action.label) : null].filter(Boolean));
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.hidden = true), action ? 6000 : 3500);

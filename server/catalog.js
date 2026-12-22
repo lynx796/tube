@@ -1,56 +1,23 @@
-// The catalog: turns config + likes into "sources", keeps them resolved and cached (SQLite),
-// and exposes the box library (for the grid) and the candidate pool (for suggestions).
+// The catalog: turns every active user's library, likes, queue and exploration into "sources",
+// keeps them resolved and cached (SQLite, shared between users), and builds per user the box
+// library (for the grid) and the candidate pool (for suggestions).
 import { json } from './db.js';
 import * as eth from './sources/eth.js';
 import * as pt from './sources/peertube.js';
 import * as yt from './sources/youtube.js';
+import { isSingleVideoUrl, providerOf, resolveUrl } from './sources/index.js';
+import { boxFor, boxSpecsFor, categoriesFor, fetchLimit, publicSpec } from './library.js';
+import { activeUsers, getSettings } from './users.js';
 import { tagMoods } from './reco/moods.js';
 import { buildState } from './reco/model.js';
 import { topTerms } from './reco/text.js';
 import { limiter, log, warn } from './util.js';
 
+export { isSingleVideoUrl, providerOf, resolveUrl };
+
 const RETRY_MS = 30 * 60e3;
 const SINGLE_TTL = 14 * 864e5; // single-video metadata barely changes
-const DEFAULT_USER = 'default';
-
-export function providerOf(url) {
-  if (yt.isYouTube(url)) return 'youtube';
-  if (eth.isEth(url)) return 'eth';
-  if (pt.isPeerTube(url)) return 'peertube';
-  return null;
-}
-
-/** Does this URL point at exactly one video? */
-export function isSingleVideoUrl(url) {
-  const p = providerOf(url);
-  if (p === 'youtube') return yt.parseYouTube(url).kind === 'video';
-  if (p === 'eth') return ['event', 'eventOc'].includes(eth.parseEth(url).type);
-  if (p === 'peertube') return pt.parsePeerTube(url)?.type === 'video';
-  return false;
-}
-
-/** Resolve any supported URL to { title, subtitle, description, items, hidden, single, channelKey }. */
-export async function resolveUrl(url, { limit, session } = {}) {
-  const p = providerOf(url);
-  if (p === 'youtube') {
-    const spec = yt.parseYouTube(url);
-    if (spec.kind === 'video') {
-      const item = await yt.resolveVideo(spec.videoId);
-      return { title: item.title, subtitle: item.channel, items: [item], single: true, channelKey: item.channelKey };
-    }
-    const r = await yt.resolveList(spec, { limit });
-    return { ...r, subtitle: r.channel, channelKey: yt.channelKeyFor(r) };
-  }
-  if (p === 'eth') {
-    const r = await eth.resolve(url, { session });
-    return { ...r, channelKey: r.items[0]?.channelKey };
-  }
-  if (p === 'peertube') {
-    const r = await pt.resolve(url, { limit });
-    return { ...r, channelKey: r.items[0]?.channelKey };
-  }
-  throw new Error(`unsupported URL (YouTube, video.ethz.ch and PeerTube are supported): ${url}`);
-}
+const POOL_CACHE = 32; // users whose candidate pool stays in memory
 
 const merge = (a, b) => {
   // Keep a's values, fill gaps from b.
@@ -69,13 +36,10 @@ export class Catalog {
     this.mem = new Map(); // source id -> { data, error, fetchedAt, okAt }
     this.inflight = new Set();
     this.run = limiter(3);
-    this.version = 0;
-    this._pool = null;
-    this._poolVersion = -1;
+    this.version = 0; // bumped whenever any source or any library changes
+    this.pools = new Map(); // user -> { version, pool }
     this.moodCache = new Map();
-    this.exploreQueries = [];
-    this.exploreComputedAt = 0;
-    this.enrichQueue = new Set();
+    this.explore = new Map(); // user -> { queries, computedAt, cold }
     this.enriching = false;
 
     for (const r of db.prepare('SELECT * FROM sources').all()) {
@@ -88,23 +52,25 @@ export class Catalog {
     return this.getConfig().config;
   }
 
+  /** Something in a library / likes list changed: rebuild pools lazily, fetch new sources now. */
+  changed() {
+    this.version++;
+    this.tick();
+  }
+
   // ---------- sources ----------
 
-  likesFor(user = DEFAULT_USER) {
-    const fromConfig = this.config.suggestions.likes.map((l) => ({ ...l, origin: 'config' }));
-    const fromDb = this.db
+  likesFor(user) {
+    return this.db
       .prepare('SELECT id, kind, url, title, moods, note, added_at FROM likes WHERE user = ? ORDER BY added_at DESC')
       .all(user)
-      .map((l) => ({ ...l, moods: json(l.moods, []), origin: 'user' }));
-    const seen = new Set();
-    return [...fromDb, ...fromConfig]
-      .filter((l) => (seen.has(l.url) ? false : seen.add(l.url)))
       .map((l) => {
         const kind = l.kind || (isSingleVideoUrl(l.url) ? 'video' : 'channel');
         const src = this.mem.get(l.url);
         const d = src?.data;
         return {
           ...l,
+          moods: json(l.moods, []),
           kind,
           title: l.title || (kind === 'channel' ? d?.channel || d?.title : d?.title),
           channelKey: d?.channelKey || d?.items?.[0]?.channelKey,
@@ -116,28 +82,37 @@ export class Catalog {
       });
   }
 
-  allUsersLikes() {
-    const users = this.db.prepare('SELECT DISTINCT user FROM likes').all().map((r) => r.user);
-    return [...new Set([DEFAULT_USER, ...users])].flatMap((u) => this.likesFor(u));
+  ttlFor(url) {
+    const c = this.config;
+    return isSingleVideoUrl(url) ? SINGLE_TTL : c.refresh[providerOf(url)] || c.refresh.youtube;
   }
 
-  /** Every source the app currently wants resolved, with its refresh policy. */
-  wantedSources() {
+  /** Sources wanted by one user: box sources, queue, liked channels/videos, exploration searches. */
+  sourcesOf(user, settings = getSettings(this.db, user)) {
     const c = this.config;
-    const out = new Map();
-    const add = (id, url, opts) => {
-      if (!out.has(id)) out.set(id, { id, url, ...opts });
-    };
-    const ttlFor = (url) => (isSingleVideoUrl(url) ? SINGLE_TTL : c.refresh[providerOf(url)] || c.refresh.youtube);
-    for (const cat of c.categories)
-      for (const box of cat.boxes)
-        for (const s of box.sources) add(s.url, s.url, { ttl: ttlFor(s.url), limit: box.limit });
+    const out = [];
+    for (const box of boxSpecsFor(this.db, user)) {
+      for (const s of box.sources) out.push({ id: s.url, url: s.url, limit: isSingleVideoUrl(s.url) ? undefined : fetchLimit(box), box: box.id });
+    }
     if (c.suggestions.enabled) {
-      if (c.suggestions.queue) add(c.suggestions.queue, c.suggestions.queue, { ttl: Math.min(ttlFor(c.suggestions.queue), 2 * 36e5) });
-      for (const l of this.allUsersLikes()) {
-        add(l.url, l.url, { ttl: ttlFor(l.url), limit: l.kind === 'channel' ? c.suggestions.channelFeedLimit : undefined });
+      if (settings.queue) out.push({ id: settings.queue, url: settings.queue, limit: 200, ttl: Math.min(this.ttlFor(settings.queue), 2 * 36e5) });
+      for (const l of this.db.prepare('SELECT url, kind FROM likes WHERE user = ?').all(user)) {
+        out.push({ id: l.url, url: l.url, limit: l.kind === 'channel' ? c.suggestions.channelFeedLimit : undefined });
       }
-      for (const q of this.exploreQueries) add(q.id, null, { ttl: c.refresh.explore, explore: q });
+      for (const q of this.exploreQueriesFor(user)) out.push({ id: q.id, url: null, ttl: c.refresh.explore, explore: q });
+    }
+    return out;
+  }
+
+  /** Every source some active user wants resolved, with its refresh policy (largest limit wins). */
+  wantedSources() {
+    const out = new Map();
+    for (const u of activeUsers(this.db)) {
+      for (const s of this.sourcesOf(u.id, u.settings)) {
+        const prev = out.get(s.id);
+        if (!prev) out.set(s.id, { ttl: s.url ? this.ttlFor(s.url) : undefined, ...s });
+        else if (s.limit && prev.limit) prev.limit = Math.max(prev.limit, s.limit);
+      }
     }
     return out;
   }
@@ -145,19 +120,23 @@ export class Catalog {
   isStale(src, entry, now = Date.now()) {
     if (!entry) return true;
     if (!entry.okAt) return now - (entry.fetchedAt || 0) > RETRY_MS;
+    // Someone now wants more videos than the cached (truncated) list has.
+    const d = entry.data;
+    if (src.limit && d?.limit && src.limit > d.limit && (d.items?.length || 0) >= d.limit && now - entry.fetchedAt > 60e3) return true;
     if (entry.error) return now - entry.fetchedAt > RETRY_MS && now - entry.okAt > src.ttl;
     return now - entry.okAt > src.ttl;
   }
 
   /** Called periodically: refresh anything stale. */
   tick() {
-    this.maybeRecomputeExplore();
+    for (const u of activeUsers(this.db)) this.maybeRecomputeExplore(u.id);
     const now = Date.now();
-    for (const src of this.wantedSources().values()) {
+    const wanted = this.wantedSources();
+    for (const src of wanted.values()) {
       if (this.inflight.has(src.id) || !this.isStale(src, this.mem.get(src.id), now)) continue;
       this.refresh(src);
     }
-    this.enrichSoon();
+    this.enrichSoon(wanted);
   }
 
   refresh(src) {
@@ -168,6 +147,7 @@ export class Catalog {
       const prev = this.mem.get(src.id);
       try {
         const data = src.explore ? await this.runExplore(src.explore) : await resolveUrl(src.url, { limit: src.limit, session: this.config.eth.session });
+        if (src.limit) data.limit = src.limit;
         const entry = { data, error: null, fetchedAt: started, okAt: started };
         this.mem.set(src.id, entry);
         this.persist(src.id, entry);
@@ -193,15 +173,16 @@ export class Catalog {
       .run(id, e.data ? JSON.stringify(e.data) : null, e.error, e.fetchedAt, e.okAt);
   }
 
-  /** Force a refresh of the sources behind a box (or everything). */
-  forceRefresh(boxId) {
-    const wanted = this.wantedSources();
-    const ids = boxId ? this.findBox(boxId)?.box.sources.map((s) => s.url) || [] : [...wanted.keys()];
-    for (const id of ids) {
-      const src = wanted.get(id);
-      if (src) this.refresh(src);
+  /** Force a refresh of one user's sources (or only those behind one of their boxes). */
+  forceRefresh(user, boxId) {
+    let n = 0;
+    for (const s of this.sourcesOf(user)) {
+      if (boxId && s.box !== String(boxId)) continue;
+      if (s.explore && !boxId) continue; // searches follow their own schedule
+      this.refresh({ ttl: s.url ? this.ttlFor(s.url) : undefined, ...s });
+      n++;
     }
-    return ids.length;
+    return n;
   }
 
   // ---------- enrichment (channel + description for bare playlist entries) ----------
@@ -212,17 +193,19 @@ export class Catalog {
     return m ? merge(item, m) : item;
   }
 
-  enrichSoon() {
+  enrichSoon(wanted) {
     if (this.enriching) return;
-    const todo = [];
-    for (const { item } of this.pool().values()) {
-      if (item.provider === 'youtube' && !item.channelKey && !this.meta.has(item.key)) todo.push(item.id);
+    const todo = new Set();
+    for (const id of wanted.keys()) {
+      for (const it of this.mem.get(id)?.data?.items || []) {
+        if (it.provider === 'youtube' && !it.channelKey && !this.meta.has(it.key)) todo.add(it.id);
+      }
     }
-    if (!todo.length) return;
+    if (!todo.size) return;
     this.enriching = true;
     (async () => {
       let n = 0;
-      for (const id of todo.slice(0, 60)) {
+      for (const id of [...todo].slice(0, 60)) {
         try {
           const it = await yt.resolveVideo(id);
           const m = { channel: it.channel, channelId: it.channelId, channelKey: it.channelKey, description: it.description, tags: it.tags, date: it.date, duration: it.duration };
@@ -242,31 +225,43 @@ export class Catalog {
     })();
   }
 
-  // ---------- exploration ----------
+  // ---------- exploration (per user: built from their own taste profile) ----------
 
-  maybeRecomputeExplore(force = false) {
+  exploreQueriesFor(user) {
+    return this.explore.get(user)?.queries || [];
+  }
+
+  /** Config changed: rebuild everyone's searches on the next tick. */
+  resetExplore() {
+    this.explore.clear();
+  }
+
+  maybeRecomputeExplore(user, force = false) {
     const c = this.config;
     if (!c.suggestions.enabled) return;
-    const age = Date.now() - this.exploreComputedAt;
+    const prev = this.explore.get(user);
+    const age = Date.now() - (prev?.computedAt || 0);
     // Recompute every 6h; while still on cold-start queries, retry every 5 min as likes resolve.
-    if (!force && age < (this.exploreCold ? 5 * 60e3 : 6 * 36e5) && this.exploreQueries.length) return;
-    this.exploreComputedAt = Date.now();
+    if (!force && prev && age < (prev.cold ? 5 * 60e3 : 6 * 36e5)) return;
     const ex = c.suggestions.explore;
-    const state = buildState(this.db, DEFAULT_USER, this.pool(), this.likesFor(DEFAULT_USER));
+    const state = buildState(this.db, user, this.pool(user), this.likesFor(user));
     // Single words only: bigrams of the profile make odd queries ("weight mich").
     const terms = topTerms(state.profile, 30).filter((t) => !t.includes('_') && t.length > 2).slice(0, 8);
     const texts = [...ex.queries];
     for (let i = 0; i + 1 < terms.length && texts.length < ex.maxQueries / 2; i += 2) texts.push(`${terms[i]} ${terms[i + 1]}`);
     Object.values(MOOD_QUERY).forEach((w, i) => terms[i] && texts.push(`${w} ${terms[i]}`));
-    this.exploreCold = !terms.length;
     if (!terms.length) texts.push(...COLD_START_QUERIES);
     const queries = [];
     for (const text of [...new Set(texts)].slice(0, ex.maxQueries)) {
       if (ex.peertube) queries.push({ id: `explore:peertube:${text}`, provider: 'peertube', text });
       if (ex.youtube) queries.push({ id: `explore:youtube:${text}`, provider: 'youtube', text });
     }
-    this.exploreQueries = queries;
-    log(`exploration queries: ${[...new Set(texts)].join(' | ') || '(none)'}`);
+    const same = prev && prev.queries.map((q) => q.id).join('|') === queries.map((q) => q.id).join('|');
+    this.explore.set(user, { queries, computedAt: Date.now(), cold: !terms.length });
+    if (!same) {
+      this.version++;
+      if (queries.length) log(`exploration queries (${user.slice(0, 8)}): ${[...new Set(texts)].join(' | ') || '(none)'}`);
+    }
   }
 
   async runExplore(q) {
@@ -279,11 +274,6 @@ export class Catalog {
   }
 
   // ---------- library (box grid) ----------
-
-  findBox(boxId) {
-    for (const cat of this.config.categories) for (const box of cat.boxes) if (box.id === boxId) return { cat, box };
-    return null;
-  }
 
   boxView(box) {
     let items = [];
@@ -312,8 +302,9 @@ export class Catalog {
     const single = !box.custom && box.sources.length === 1 && (first?.single ?? isSingleVideoUrl(box.sources[0].url));
     return {
       id: box.id,
+      categoryId: box.categoryId,
       title: box.title || (single ? items[0]?.title : first?.title) || (pending ? 'Loading…' : box.sources[0].url),
-      subtitle: first?.subtitle || (single ? items[0]?.channel : undefined),
+      subtitle: box.custom ? undefined : first?.subtitle || (single ? items[0]?.channel : undefined),
       description: box.description || first?.description,
       providers,
       kind: single ? 'video' : 'playlist',
@@ -326,25 +317,31 @@ export class Catalog {
       pending,
       error: errors.length ? errors.join('; ') : undefined,
       sourceUrl: box.sources.length === 1 ? box.sources[0].url : undefined,
+      edit: publicSpec(box),
       items,
     };
   }
 
-  library() {
+  library(user) {
     const c = this.config;
     return {
       title: c.title,
       suggestions: c.suggestions.enabled,
-      problems: this.getConfig().problems,
-      categories: c.categories.map((cat) => ({ id: cat.id, name: cat.name, description: cat.description, boxes: cat.boxes.map((b) => this.boxView(b)) })),
+      categories: categoriesFor(this.db, user).map((cat) => ({
+        id: cat.id,
+        name: cat.name,
+        description: cat.description,
+        boxes: cat.boxes.map((b) => this.boxView(b)),
+      })),
     };
   }
 
   // ---------- candidate pool (suggestions) ----------
 
-  /** Map key -> { item, origins: Set, moodDefaults: [], box? }; rebuilt when any source changed. */
-  pool() {
-    if (this._pool && this._poolVersion === this.version) return this._pool;
+  /** Map key -> { item, origins: Set, moodDefaults: [], box? } for one user; rebuilt when anything changed. */
+  pool(user) {
+    const cached = this.pools.get(user);
+    if (cached && cached.version === this.version) return cached.pool;
     const c = this.config;
     const pool = new Map();
     const put = (item, origin, extra = {}) => {
@@ -360,7 +357,7 @@ export class Catalog {
         pool.set(item.key, { item, origins: new Set([origin]), moodDefaults: [...(extra.moodDefaults || [])], box: extra.box });
       }
     };
-    for (const cat of c.categories) {
+    for (const cat of categoriesFor(this.db, user)) {
       for (const box of cat.boxes) {
         const view = this.boxView(box);
         const sequential = box.sequential ?? view.providers.every((p) => p === 'eth');
@@ -370,23 +367,24 @@ export class Catalog {
       }
     }
     if (c.suggestions.enabled) {
-      const q = c.suggestions.queue && this.mem.get(c.suggestions.queue)?.data;
-      for (const it of q?.items || []) put(it, 'queue');
-      for (const l of this.allUsersLikes()) {
+      const queue = getSettings(this.db, user).queue;
+      for (const it of (queue && this.mem.get(queue)?.data?.items) || []) put(it, 'queue');
+      for (const l of this.likesFor(user)) {
         if (l.kind !== 'channel') continue;
         for (const it of this.mem.get(l.url)?.data?.items || []) put(it, 'liked', { moodDefaults: l.moods });
       }
-      for (const q2 of this.exploreQueries) for (const it of this.mem.get(q2.id)?.data?.items || []) put(it, 'explore');
+      for (const q of this.exploreQueriesFor(user)) for (const it of this.mem.get(q.id)?.data?.items || []) put(it, 'explore');
     }
-    this._pool = pool;
-    this._poolVersion = this.version;
-    this.moodCache.clear();
+    this.pools.delete(user);
+    this.pools.set(user, { version: this.version, pool });
+    if (this.pools.size > POOL_CACHE) this.pools.delete(this.pools.keys().next().value);
+    for (const k of this.moodCache.keys()) if (k.startsWith(`${user}\u0000`)) this.moodCache.delete(k);
     return pool;
   }
 
-  /** Pool with per-user sequencing applied: in a course, only the next unwatched lecture is a candidate. */
+  /** Pool with sequencing applied: in a course, only the next unwatched lecture is a candidate. */
   poolFor(user) {
-    const base = this.pool();
+    const base = this.pool(user);
     const progress = this.progressMap(user);
     const next = new Map(); // box id -> idx of first unfinished item
     for (const e of base.values()) {
@@ -404,19 +402,20 @@ export class Catalog {
     return out;
   }
 
-  lookup(key) {
-    return this.pool().get(key)?.item || this.likesFor().find((l) => l.item?.key === key)?.item;
+  lookup(key, user) {
+    return this.pool(user).get(key)?.item || this.likesFor(user).find((l) => l.item?.key === key)?.item;
   }
 
   overrides(user) {
     return new Map(this.db.prepare('SELECT target, moods FROM mood_overrides WHERE user = ?').all(user).map((r) => [r.target, json(r.moods, [])]));
   }
 
-  moodsFor(item, entry, user = DEFAULT_USER, overrides = this.overrides(user)) {
+  moodsFor(item, entry, user, overrides = this.overrides(user)) {
     const ck = `${user}\u0000${item.key}`;
     if (this.moodCache.has(ck)) return this.moodCache.get(ck);
     const override = overrides.get(`video:${item.key}`) || (item.channelKey && overrides.get(`channel:${item.channelKey}`));
     const r = tagMoods(item, { defaults: [...new Set(entry?.moodDefaults || [])], override });
+    if (this.moodCache.size > 50000) this.moodCache.clear();
     this.moodCache.set(ck, r);
     return r;
   }
@@ -424,7 +423,7 @@ export class Catalog {
   setOverride(user, target, moods) {
     if (moods?.length) this.db.prepare('INSERT OR REPLACE INTO mood_overrides (user, target, moods) VALUES (?, ?, ?)').run(user, target, JSON.stringify(moods));
     else this.db.prepare('DELETE FROM mood_overrides WHERE user = ? AND target = ?').run(user, target);
-    this.moodCache.clear();
+    for (const k of this.moodCache.keys()) if (k.startsWith(`${user}\u0000`)) this.moodCache.delete(k);
   }
 
   progressMap(user) {
@@ -433,21 +432,20 @@ export class Catalog {
 
   // ---------- media ----------
 
-  async media(key, boxId) {
+  async media(key, boxId, user) {
     const [provider, ...rest] = key.split(':');
     if (provider === 'eth') {
       const id = rest.join(':');
-      let auth = boxId ? this.findBox(boxId)?.box.auth : undefined;
+      let auth = boxId ? boxFor(this.db, user, boxId)?.auth : undefined;
       if (!auth) {
-        // Find a box with credentials that contains this video.
-        for (const cat of this.config.categories)
-          for (const box of cat.boxes)
-            if (box.auth && box.sources.some((s) => this.mem.get(s.url)?.data?.items?.some((i) => i.key === key))) auth = box.auth;
+        // Find one of this user's boxes with credentials that contains this video.
+        for (const box of boxSpecsFor(this.db, user))
+          if (box.auth && box.sources.some((s) => this.mem.get(s.url)?.data?.items?.some((i) => i.key === key))) auth = box.auth;
       }
       return eth.media(id, { session: this.config.eth.session, auth });
     }
     if (provider === 'pt') {
-      const item = this.lookup(key);
+      const item = this.lookup(key, user);
       if (!item) throw Object.assign(new Error('unknown video'), { status: 404 });
       const host = rest[0];
       const uuid = rest.slice(1).join(':');

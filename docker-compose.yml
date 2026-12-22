@@ -10,7 +10,8 @@ services:
       - path: .env
         required: false
     environment:
-      # Set when an auth proxy in front of nginx sends the user name (multi-user progress/taste).
+      # TUBE_SIGNUP_CODE comes from .env (see .env.example).
+      # Set when an auth proxy in front of nginx sends the user name (then no token is needed).
       # TUBE_USER_HEADER: Remote-User
       TZ: Europe/Zurich
     volumes:

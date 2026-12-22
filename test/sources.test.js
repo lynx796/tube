@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseYouTube } from '../server/sources/youtube.js';
 import { parseEth, describePath } from '../server/sources/eth.js';
 import { parsePeerTube } from '../server/sources/peertube.js';
-import { providerOf, isSingleVideoUrl } from '../server/catalog.js';
+import { providerOf, isSingleVideoUrl } from '../server/sources/index.js';
 import { normalize } from '../server/config.js';
 
 test('YouTube URL classification', () => {
@@ -47,29 +47,19 @@ test('provider detection + single video detection', () => {
   assert.equal(isSingleVideoUrl('https://tilvids.com/w/abc'), true);
 });
 
-test('config normalisation reports problems instead of crashing', () => {
-  process.env.TEST_PW = 'secret';
-  const { config, problems } = normalize({
-    categories: [
-      {
-        name: 'Education',
-        boxes: [
-          'https://youtu.be/kCc8FmEb1nY',
-          { source: 'not a url' },
-          { source: 'https://video.ethz.ch/!s/x', moods: ['learn', 'bogus'], auth: { user: 'u', password: '${TEST_PW}' } },
-          { videos: ['https://youtu.be/kCc8FmEb1nY'] },
-        ],
-      },
-    ],
+test('config: old per-user entries are reported, server settings parsed', () => {
+  const { config, legacy, problems } = normalize({
+    title: 'mine',
+    categories: [{ name: 'Education', boxes: ['https://youtu.be/kCc8FmEb1nY'] }],
+    suggestions: { queue: 'https://www.youtube.com/playlist?list=PL1', likes: ['https://www.youtube.com/@x/videos'], explore: { max_queries: 99 } },
   });
-  const boxes = config.categories[0].boxes;
-  assert.equal(boxes.length, 3);
-  assert.equal(boxes[1].auth.password, 'secret');
-  assert.deepEqual(boxes[1].moods, ['learn']);
-  assert.ok(problems.some((p) => p.includes('not a URL')));
-  assert.ok(problems.some((p) => p.includes('bogus')));
-  assert.ok(problems.some((p) => p.includes('should have a title')));
-  assert.notEqual(boxes[0].id, boxes[2].id);
+  assert.equal(config.title, 'mine');
+  assert.equal(config.suggestions.explore.maxQueries, 16, 'capped');
+  assert.equal(legacy.categories.length, 1);
+  assert.equal(legacy.likes.length, 1);
+  assert.equal(legacy.queue, 'https://www.youtube.com/playlist?list=PL1');
+  assert.ok(problems.some((p) => p.includes('claim.js')));
+  assert.deepEqual(normalize({}).problems, []);
 });
 
 test('untrusted PeerTube data: javascript: URLs are dropped, internal hosts refused', async () => {

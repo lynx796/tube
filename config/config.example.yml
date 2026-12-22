@@ -1,85 +1,29 @@
-# tube configuration. The server re-reads this file a few seconds after you save it.
-# Copy to config/config.yml and edit. ${VAR} is replaced by the environment variable VAR
-# (use it for passwords: put them in .env, not here).
+# tube server configuration. The server re-reads this file a few seconds after you save it.
+# Copy to config/config.yml and edit. ${VAR} is replaced by the environment variable VAR.
+#
+# Libraries (categories and boxes), likes and the watch-later playlist are NOT configured here:
+# they belong to each session token and are edited on the page (✎ Edit library, ♥ Taste, ⚙).
+# Upgrading from a version that listed them here? See "Moving old data into a token" in README.md.
 
 title: tube
-
-# ── Box categories ────────────────────────────────────────────────────────────
-# A box is either
-#   source: <url>          a playlist, channel, course or a single video
-#   videos: [<url>, ...]   your own hand-picked list (mixed sources allowed; give it a title)
-#
-# Supported URLs
-#   YouTube    playlist?list=…, watch?v=…, youtu.be/…, @channel/videos
-#   ETH        https://video.ethz.ch/lectures/<dept>/<year>/<autumn|spring>/<number>   (a course page)
-#              https://video.ethz.ch/!s/<id> (series) · /!v/<id> (video) · /!p/<id> (playlist)
-#   PeerTube   https://<instance>/c/<channel> · /a/<account> · /w/p/<playlist> · /w/<video>
-#
-# Optional per box
-#   title, description     override what the source says
-#   order: oldest|newest   default: the source's own order (ETH: oldest first)
-#   limit: 30              only the first N videos (good for big channels)
-#   moods: [technical]     default moods for the suggestion box (silly, essay, technical, learn)
-#   sequential: true       suggestions only offer the next unwatched video (default: true for ETH courses)
-#   auth:                  password-protected ETH lectures (the course's own username/password)
-#     user: ${ETH_COURSE_USER}
-#     password: ${ETH_COURSE_PASSWORD}
-#   player: embed          ETH only: use ETH's own player in an iframe instead of the built-in one
-
-categories:
-  - name: Education
-    boxes:
-      - source: https://video.ethz.ch/lectures/d-infk/2025/spring/263-3710-00L
-        title: Machine Perception (FS25)
-      - source: https://www.youtube.com/playlist?list=PLUl4u3cNGP61Oq3tWYp6V_F-5jb5L2iHb
-        title: MIT 6.006 Introduction to Algorithms
-        sequential: true
-      - source: https://www.youtube.com/watch?v=kCc8FmEb1nY
-      # A password-protected ETH course (credentials come from .env):
-      # - source: https://video.ethz.ch/lectures/d-arch/2025/autumn/052-0595-00L
-      #   auth:
-      #     user: ${ETH_FOUNDATIONS_USER}
-      #     password: ${ETH_FOUNDATIONS_PASSWORD}
-
-  - name: Recreational education
-    boxes:
-      - source: https://tube.the-morpheus.de/c/the_morpheus_tutorials/videos
-        limit: 40
-        moods: [technical]
-      - source: https://www.youtube.com/@3blue1brown/videos
-        limit: 30
-      - source: https://video.ethz.ch/lectures/d-arch/2025/autumn/052-0569-25L
-        title: Ringvorlesung Architektur
-        moods: [essay]
 
 # ── Suggestion box ────────────────────────────────────────────────────────────
 suggestions:
   enabled: true
 
-  # Your "watch later": an UNLISTED YouTube playlist (no login needed to read it).
-  # Videos in it get a strong boost.
-  # queue: https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx
-
-  # Channels/videos you like. Channels become candidate sources AND training data; videos are
-  # training data only. You can also add these on the page (♥ Taste); both lists are combined.
-  likes:
-    - url: https://tube.the-morpheus.de/c/the_morpheus_tutorials/videos
-      moods: [technical]
-    - url: https://www.youtube.com/@3blue1brown/videos
-      moods: [learn, technical]
-
-  # How many recent videos to pull from each liked channel.
+  # How many recent videos to pull from each liked channel (max 100).
   channel_feed_limit: 30
 
-  # Exploration ("something new" + the third card): searches built from your profile.
+  # Exploration ("something new" + the third card): searches built from each user's own profile.
+  # Every query is one SepiaSearch request and/or one yt-dlp YouTube search per user, every few days.
   explore:
     peertube: true            # federated search via SepiaSearch
     youtube: true             # YouTube search via yt-dlp (your terms, not YouTube's feed)
     languages: [en, de]       # PeerTube only
-    queries: []               # extra fixed topics to explore, e.g. ["urbanism", "compilers"]
-    max_queries: 12
+    queries: []               # extra fixed topics to explore for everyone, e.g. ["urbanism", "compilers"]
+    max_queries: 8            # per user (max 16)
 
-# Refresh intervals (s, m, h, d)
+# Refresh intervals (s, m, h, d). Only libraries used in the last 30 days are kept fresh.
 refresh:
   youtube: 12h
   eth: 3h

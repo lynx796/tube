@@ -9,7 +9,38 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 
+-- One row per session token. id = sha256(token) in hex (the token itself is never stored), or
+-- 'h:<name>' when an auth proxy passes the user name. Every other table's "user" column is this id.
+CREATE TABLE IF NOT EXISTS users (
+  id          TEXT PRIMARY KEY,
+  created_at  INTEGER NOT NULL,
+  last_seen   INTEGER NOT NULL,
+  settings    TEXT                -- JSON { queue, thumbnails }
+);
+
+-- Each user's own library: categories of boxes, edited on the page.
+CREATE TABLE IF NOT EXISTS categories (
+  id           INTEGER PRIMARY KEY,
+  user         TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  description  TEXT,
+  position     INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS categories_user ON categories (user, position);
+
+CREATE TABLE IF NOT EXISTS boxes (
+  id           INTEGER PRIMARY KEY,
+  user         TEXT NOT NULL,
+  category_id  INTEGER NOT NULL REFERENCES categories (id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL,
+  spec         TEXT NOT NULL,     -- JSON { title, description, sources: [{ url, title }], custom, order, limit, moods, sequential, player, auth }
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS boxes_user ON boxes (user, category_id, position);
+
 -- Resolved sources (a playlist, channel, ETH course, single video, search query): cached JSON.
+-- Shared between users: two people with the same playlist cause one fetch.
 CREATE TABLE IF NOT EXISTS sources (
   id          TEXT PRIMARY KEY,   -- url, or 'explore:<provider>:<query>'
   data        TEXT,               -- JSON { title, subtitle, description, items: [...] }

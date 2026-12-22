@@ -22,6 +22,10 @@ export function configurePlayer(h2) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !$('player').hidden && !document.fullscreenElement) closePlayer();
   });
+  // Closing the tab or switching away: save the exact position now, not at the next 10 s tick.
+  const flush = () => isOpen() && saveProgress(true);
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flush());
 }
 
 export const isOpen = () => !$('player').hidden;
@@ -272,10 +276,38 @@ async function mountNative(item, media, start) {
 }
 
 function onEnded() {
+  const item = current();
+  const d = engine?.duration() || item.duration;
   saveProgress(true);
-  hooks.progress(current().key, { t: engine?.duration() || current().duration, d: engine?.duration() || current().duration, impression: ctx.impression });
+  hooks.progress(item.key, { t: d, d, impression: ctx.impression });
+  // Our own quiet end screen instead of the source's wall of recommendations (YouTube shows one
+  // the moment a video ends): remove the player, offer only what you chose to be here for.
+  destroyEngine();
+  endScreen(item);
+}
+
+function endScreen(item) {
   const next = ctx.items[ctx.index + 1];
-  if (next) toast(`Finished. Up next: ${next.title}`, { label: 'Play next ▶', run: () => play(ctx.index + 1) });
+  const playNext = next ? h('button', { class: 'btn primary', type: 'button', onclick: () => play(ctx.index + 1) }, 'Play next ▶') : null;
+  $('stage').replaceChildren(
+    h('div', { class: 'stage-msg end-screen' },
+      h('div', {},
+        h('p', { class: 'end-kicker' }, '✓ Finished'),
+        h('strong', {}, item.title),
+        next
+          ? h('p', {}, `Next in ${ctx.box?.title || 'this list'}: `, h('span', { class: 'end-next' }, next.title))
+          : h('p', {}, ctx.items.length > 1 ? 'That was the last video in this box.' : 'Take a breath. What next is up to you.'),
+        h('div', { class: 'end-actions' },
+          playNext,
+          h('button', { class: 'btn', type: 'button', onclick: () => play(ctx.index) }, '↺ Watch again'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => closePlayer() }, 'Back to library'),
+        ),
+      ),
+    ),
+  );
+  renderControls(item);
+  renderSide();
+  (playNext || $('stage').querySelector('button'))?.focus({ preventScroll: true });
 }
 
 function stageMessage(title, detail, item) {

@@ -11,15 +11,19 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header class="topbar">
-      <a class="brand" href="#" aria-label="tube home"><span class="brand-mark">▶</span><span class="brand-name">tube</span></a>
+    <!-- First visit (or signed out): create or paste a session token -->
+    <main class="gate" id="gate" hidden></main>
+
+    <header class="topbar" id="topbar" hidden>
       <nav class="topnav" id="topnav" aria-label="Sections"></nav>
       <div class="topbar-actions">
+        <button class="btn ghost" id="edit-toggle" type="button" aria-pressed="false" title="Add, rename, reorder and remove categories and boxes">✎ Edit library</button>
         <button class="btn ghost" id="taste-open" type="button" title="Your taste: likes, blocked channels, how ranking works">♥ Taste</button>
+        <button class="btn ghost icon" id="settings-open" type="button" title="Settings: your token, watch-later playlist, thumbnails" aria-label="Settings">⚙</button>
       </div>
     </header>
 
-    <main id="main">
+    <main id="main" hidden>
       <section class="suggest" id="suggest" aria-labelledby="suggest-title" hidden>
         <div class="suggest-head">
           <h2 id="suggest-title">Pick something</h2>
@@ -32,7 +36,6 @@
         <div class="suggest-body" id="suggest-body" aria-live="polite"></div>
       </section>
 
-      <div id="problems" class="problems" hidden></div>
       <div id="categories"></div>
     </main>
 
@@ -67,6 +70,28 @@
         </div>
         <div class="drawer-body" id="taste-body"></div>
       </aside>
+    </div>
+
+    <!-- Settings drawer -->
+    <div class="drawer-backdrop" id="settings" hidden>
+      <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="drawer-head">
+          <h2 id="settings-title">Settings</h2>
+          <button class="btn ghost icon" id="settings-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="drawer-body" id="settings-body"></div>
+      </aside>
+    </div>
+
+    <!-- Forms (category, box) -->
+    <div class="modal-backdrop" id="modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-head">
+          <h2 id="modal-title"></h2>
+          <button class="btn ghost icon" id="modal-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
